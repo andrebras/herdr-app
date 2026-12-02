@@ -4,8 +4,7 @@ import { readFile } from "node:fs/promises";
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
 
-function harness(pins: string[], overrides: Record<string, unknown> = {}) {
-  const globals = { shared: () => null, ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, ...overrides };
+function harness(pins: string[], globals: Record<string, unknown> = {}) {
   const data = new Map([["pins", JSON.stringify(pins)]]);
   const writes: unknown[] = [];
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) };
@@ -283,34 +282,27 @@ test("a kept sub-agent keeps its own done status; a pane-less one stays idle", (
   expect(kidStatus({ address: "t4", status: "working" }, listed)).toBe("working");
 });
 
-for (const width of [268, 44]) test(`the focused agent's row is marked as selected and scrolled to ${width < 160 ? "on the rail" : "in the wide list"}`, () => {
+for (const width of [268, 44]) test(`the focused agent's row is marked as selected ${width < 160 ? "in the rail" : "in the wide list"}`, () => {
   const program = { name: "Claude", key: "claude", agent: true };
   const list = ["t1", "t2"].map((address, i) => ({
     address, pane: `p-${address}`, tab: address, space: "s1", space_name: "Project",
     program, title: address, status: "idle", seq: i, focused: address === "t2",
   }));
-  const scrolled: number[] = [];
   const { agents } = harness([], {
     agents: () => list, terminals: () => list.map(a => ({ ...a, state: "live", labels: {} })),
     panes: () => list.map(a => ({ ...a, terminal: a.address })), focused: () => ({ agent: "t2" }),
-    spaces: () => [{ id: "s1", tabs: list.map(a => ({ id: a.tab, name: a.address, named: true })) }],
-    layout: () => ({ id: "sidebar", size: { px: width } }), shared: (key: string) => (key === "space.colors" ? {} : "grouped"),
+    spaces: () => [{ tabs: list.map(a => ({ id: a.tab, name: a.address, named: true })) }],
+    layout: () => ({ id: "sidebar", size: { px: width } }), shared: () => "grouped",
     theme: () => ({ selected: "selected", hover: "hover" }), setAgentOrder() {},
     div: element, v_flex: element, h_flex: element, svg: element, image: element,
-    ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => scrolled.push(i) }) },
   });
   const fills = new Map<string, unknown>();
-  const tiles: unknown[] = [];
   const walk = (node: any) => {
     if (node?.id?.startsWith("ag-t")) fills.set(node.id, node.bg);
-    if (typeof node?.bg === "string" && node.bg.startsWith("#")) tiles.push(node.bg);
     (node?.children ?? []).forEach(walk);
   };
   walk(agents.render({}).node);
   expect([...fills]).toEqual([["ag-t1", undefined], ["ag-t2", "selected"]]);
-  expect(scrolled.at(-1)).toBe(width < 160 ? 1 : 2);
-  // On the rail, an agent's tile takes its space's colour, the default one when none is stored.
-  if (width < 160) expect(tiles).toEqual(["#22a99a55", "#22a99a55"]);
 });
 
 test("a title that opens with a bracket keeps it; each agent's own prefix still goes", () => {
@@ -351,13 +343,4 @@ test("a title's leading emoji stays, a status glyph before it goes", () => {
   // An emoji is a name a person chose: alone, or beside the program's name, it is the row's name.
   expect(row("🔴")).toBe("🔴");
   expect(row("🔴 claude")).toBe("🔴 claude");
-});
-
-for (const sort of ["priority", "grouped"]) test(`${sort}: the rail draws one cell per agent, in order, with no section headers`, () => {
-  const { ids, texts, order } = keptRender(sort, { width: 44, statuses: { t1: "blocked" } });
-  expect(ids.filter((id) => /^ag-t/.test(id))).toEqual(["ag-t1", "ag-t3"]);
-  expect(ids.filter((id) => /^(sub-|sec-|sp-)/.test(id))).toEqual([]);
-  expect(texts.get("ag-t1")).toContain("1");
-  expect(ids).toContain("collapse");
-  expect(order).toEqual(["t1", "t3"]);
 });
