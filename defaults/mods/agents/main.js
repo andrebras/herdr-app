@@ -1,7 +1,7 @@
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
 function find(node, id) {
@@ -75,17 +75,6 @@ function duration(ms) {
   return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
 }
 
-// A space's colour, as the spaces mod draws its avatar (shared "space.colors",
-// "ansi6" until one is stored), faded so an icon reads on it; null for an agent
-// whose space isn't listed.
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-function spaceTint(t, space, colors, spaceIds) {
-  if (!spaceIds.has(space)) return null;
-  const color = colors[space] ?? "ansi6";
-  const hex = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
-  return typeof hex === "string" && /^#[0-9a-f]{6}$/i.test(hex) ? `${hex}55` : hex;
-}
-
 // The agent's icon from the app's program table: a one-color glyph or a picture.
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -103,7 +92,6 @@ export default class Agents extends View {
     if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
-    this.scroll = ScrollHandle.new();
     cx.timer.every(30000, (cx) => cx.notify());
   }
 
@@ -220,40 +208,6 @@ export default class Agents extends View {
       .child(this.status(t, { status: st }, compact));
   }
 
-  // One agent on the rail: its program's icon on a tile in its space's colour (so it
-  // matches that space's avatar above), a spinning ring while it works, a dot when it
-  // needs you or is done, its agent number in a corner, the rest in a tooltip. Idle
-  // agents are dimmed a little. `tints` is read once per render: { colors, spaceIds }.
-  railCell(t, a, pic, tooltip, number, tints) {
-    const tint = spaceTint(t, a.space, tints.colors, tints.spaceIds);
-    const dot = a.status === "blocked" || a.status === "done" ? a.status : null;
-    // Centred and as wide as a space's rail cell (spaces' RAIL_CELL), so they line up.
-    return h_flex().flex_none().justify_center().child(h_flex()
-      .id(`ag-${a.address}`)
-      .relative()
-      .w(32)
-      .h(34)
-      .rounded(7)
-      .flex_none()
-      .justify_center()
-      .items_center()
-      .when(a.focused, (el) => el.bg(t.selected))
-      .hover((s) => s.bg(t.hover))
-      .on_click(() => run("pane.focus", { pane: a.pane }))
-      .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
-      .when(a.focused, (el) => el.child(div().absolute().left(0).top(9).w(3).h(16).rounded(2).bg(t.foreground)))
-      .child(h_flex().relative().size(28).flex_none().items_center().justify_center()
-        .when(a.status === "working", (el) => el.child(svg("mods/agents/ring.svg").absolute().top(0).left(0).size(28).text_color(t.working).spin(900)))
-        .child(h_flex().size(22).flex_none().rounded(11).items_center().justify_center()
-          .bg(tint ?? t.raised ?? t.hover)
-          .when(!a.focused && a.status === "idle", (el) => el.opacity(0.7))
-          .child(pic))
-        .when(Boolean(dot), (el) => el.child(div().absolute().top(0).right(0).size(9).rounded(5)
-          .border(2).border_color(t.chrome).bg(t[dot])))
-        .child(div().absolute().bottom(-2).right(-2).px(2).rounded(3).bg(t.chrome)
-          .text_size(8.5).font_bold().text_color(a.focused ? t.foreground : t.dim).child(String(number)))));
-  }
-
   // compact: a ! for blocked where a header already says "Needs you".
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
@@ -332,10 +286,7 @@ export default class Agents extends View {
     // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const leads = leadPanes(panes());
-    const workspaces = spaces();
-    const tabs = new Map(workspaces.flatMap(s => s.tabs).map(tab => [tab.id, tab]));
-    // Read once: every host read copies the whole map or list.
-    const tints = collapsed ? { colors: shared("space.colors") ?? {}, spaceIds: new Set(workspaces.map((s) => s.id)) } : null;
+    const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
@@ -354,7 +305,22 @@ export default class Agents extends View {
       const more = detail.get(a.address);
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
-      if (collapsed) return this.railCell(t, a, pic, [a.program?.name, a.space_name, more].filter(Boolean).join(" \u00b7 "), i + 1, tints);
+      if (collapsed) {
+        return h_flex()
+          .id(`ag-${a.address}`)
+          .h(26)
+          .mx(6)
+          .px(2)
+          .rounded(6)
+          .flex_none()
+          .items_center()
+          .gap(4)
+          .when(a.focused, (el) => el.bg(t.selected))
+          .hover((s) => s.bg(t.hover))
+          .on_click(() => run("pane.focus", { pane: a.pane }))
+          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
+          .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
+      }
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
       const isPinned = a.pinned;
@@ -449,24 +415,9 @@ export default class Agents extends View {
           .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
     };
-    // Where the focused agent's row lands, so the list can keep it in view.
-    let selectedAt = -1;
-    const rows = [];
-    const add = (a, i) => {
-      if (a.focused) selectedAt = rows.length;
-      rows.push(...withKids(a, i));
-    };
-    if (collapsed) list.forEach(add);
-    else for (const g of groups) {
-      rows.push(header(g));
-      if (!this.folded.has(g.id)) g.members.forEach(add);
-    }
-    const selection = list.find((a) => a.focused)?.address;
-    if (selection !== this.selectedAddress || selectedAt !== this.selectedAt) {
-      this.selectedAddress = selection;
-      this.selectedAt = selectedAt;
-      if (selectedAt >= 0) this.scroll.scroll_to_item(selectedAt);
-    }
+    const rows = collapsed
+      ? list.flatMap(withKids)
+      : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
 
     return v_flex()
       .size_full()
@@ -501,7 +452,7 @@ export default class Agents extends View {
       .when(list.length === 0 && !collapsed, (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
       )
-      .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).when(collapsed, (el) => el.pt(8)).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
+      .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))
       .when(collapsed, (el) =>
         el.child(
           h_flex()

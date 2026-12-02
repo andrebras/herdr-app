@@ -1,12 +1,11 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here,
-// except on the narrow rail, where each avatar names its space's agents in its tooltip. Click to switch, right-click for its menu,
-// drag to reorder.
+// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
+// switch, right-click for its menu, drag to reorder.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, agents, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -69,19 +68,13 @@ function spaceAvatar(name) {
   return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
 }
 
-// An avatar's color: a stored palette name or a #hex, the same in the full list and on the rail.
-function fillOf(t, w) {
-  const color = (shared("space.colors") ?? {})[w.id] ?? "ansi6";
-  return color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+// A space speaks up only when something in it needs you.
+export function glyph(status) {
+  return status === "blocked" || status === "done" ? "●" : "·";
 }
 
-const SAYS = { working: "working", blocked: "needs you", done: "done", idle: "idle", unknown: "status unknown" };
-
-// A space's tooltip on the rail: its name and its agents ("api · Claude working, Codex
-// needs you"). Their status itself shows on their own rail cells (the agents mod).
-export function railTip(w, list) {
-  const who = list.filter((a) => a.space === w.id).map((a) => `${a.program?.name || "Agent"} ${SAYS[a.status] ?? a.status}`);
-  return [w.name, who.join(", ")].filter(Boolean).join(" \u00b7 ");
+export function tone(t, status) {
+  return t[status] ?? t.unknown;
 }
 
 export default class Spaces extends View {
@@ -360,9 +353,7 @@ export default class Spaces extends View {
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
     const rows = this.ordered();
-    // Read once: every host read copies the whole list.
-    const list = collapsed ? agents() : [];
-    const draw = (r) => (collapsed ? this.compact(r, t, list) : this.row(r, t));
+    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
@@ -474,7 +465,9 @@ export default class Spaces extends View {
   row({ w, i, g, tree }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
-    const fill = fillOf(t, w);
+    const colors = shared("space.colors") ?? {};
+    const color = colors[w.id] ?? "ansi6";
+    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -526,30 +519,20 @@ export default class Spaces extends View {
       );
   }
 
-  // One rail cell: the space's avatar, its ctrl-number in a corner (space.select:N), and
-  // its agents named in a tooltip. Their status shows once, on their own cells (agents).
-  compact({ w, i }, t, list) {
-    const on = w.active;
+  compact({ w, i }, t) {
     return railCell(h_flex()
       .id(`space-${w.id}`)
       .relative()
       .w(RAIL_CELL)
-      .h(34)
-      .rounded(7)
+      .h(26)
+      .rounded(6)
       .justify_center()
       .items_center()
-      .when(on, (el) => el.bg(t.selected))
-      .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
-      .tooltip(railTip(w, list))
+      .when(w.active, (el) => el.bg(t.selected))
+      .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
-      .on_mouse_down("right", () => this.menu(w))
-      .when(on, (el) => el.child(div().absolute().left(0).top(9).w(3).h(16).rounded(2).bg(t.foreground)))
-      .child(h_flex().relative().size(28).flex_none().items_center().justify_center()
-        .child(h_flex().size(22).flex_none().rounded(6).bg(fillOf(t, w)).items_center().justify_center()
-          .when(!on, (el) => el.opacity(0.78))
-          .text_size(11.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name)))
-        .when(i < 9, (el) => el.child(div().absolute().bottom(-2).right(-2).px(2).rounded(3).bg(t.chrome)
-          .text_size(8.5).font_bold().text_color(on ? t.foreground : t.dim).child(String(i + 1))))));
+      .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
+      .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
   render() {
