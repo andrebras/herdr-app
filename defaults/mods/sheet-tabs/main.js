@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, appHome, watchFolder } from "herdr";
-import { modPanels } from "./panels.js";
+import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { modPanels, panelMods } from "./panels.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -51,24 +51,29 @@ function savedPanels() {
 }
 
 export default class Tabs extends View {
-  init(_props, cx) {
+  init() {
     this.modPanels = [];
-    if (cx && !checking()) cx.spawn(cx => this.watchPanels(cx));
+    this.panelMods = "";
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
   }
 
-  // Mods' own side panels, reread when a file under mods/ changes.
-  async watchPanels(cx) {
-    for (;;) {
-      const found = await modPanels();
-      if (JSON.stringify(found) !== JSON.stringify(this.modPanels)) {
-        this.modPanels = found;
-        cx.notify();
-      }
-      await watchFolder(`${appHome()}/mods`);
-    }
+  // Reads the titles and icons of the mods Herdr has added to the side panel, only when
+  // that set changes: no watcher, nothing read while no mod asks for a panel.
+  loadPanels(body, cx) {
+    const mods = panelMods(body);
+    const key = mods.join("\n");
+    if (key === this.panelMods) return;
+    this.panelMods = key;
+    if (!mods.length) { this.modPanels = []; return; }
+    if (checking()) return;
+    cx.spawn(async cx => {
+      const found = await modPanels(mods);
+      if (this.panelMods !== key) return;
+      this.modPanels = found;
+      cx.notify();
+    });
   }
 
   savePanel(space, value) {
@@ -188,7 +193,8 @@ export default class Tabs extends View {
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
     const body = findNode(root, "panel-body");
-    // Mods' panels count once Herdr has added them to the side panel.
+    this.loadPanels(body, cx);
+    // Mods' panels count while Herdr has them in the side panel.
     const mine = this.modPanels.filter(p => body?.children?.some(c => c.id === p.id));
     const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), ...mine.map(p => p.id)];
     const windows = w?.platform === "windows";

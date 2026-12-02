@@ -30,7 +30,6 @@ const runs: [string, unknown][] = [];
 const store = new Map<string, string>();
 const herdr = {
   appHome: () => "/home",
-  readdir: async () => [...new Set(Object.keys(state.files).map((f) => f.split("/")[3]))],
   readFile: async (path: string) => {
     if (!(path in state.files)) throw new Error("missing");
     return state.files[path];
@@ -41,10 +40,9 @@ const values = {
   View: class {}, div: element, svg: element, image: element, h_flex: element,
   Button: { new: element }, Scrollbar: { horizontal: element }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a", active: true }] }],
-  panes: () => [], checking: () => true, run: (command: string, args?: unknown) => runs.push([command, args]),
+  panes: () => [], checking: () => false, run: (command: string, args?: unknown) => runs.push([command, args]),
   openOverlay() {}, theme: () => ({}), window: () => null, settings: () => ({ zoom: 1 }),
   shared: (key: string) => state.shared[key] ?? null, setShared() {}, layout: () => state.layout,
-  watchFolder: () => new Promise(() => {}),
   localStorage: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value) },
   SIDEBAR: { id: "sidebar" }, DEFAULT_SIDEBAR_WIDTH: 260, expanded: () => true, railWidth: () => 44, sidebarMode: () => "rail",
   sidebarWidthKey: () => "w", resizeSidebar() {}, rememberWidth() {}, toggleSidebar() {}, hideSidebar() {}, showSidebar() {},
@@ -64,8 +62,8 @@ async function load(file: string, name: string) {
     .replace(/^import .*;\n/gm, "").replace(/^export (default )?/gm, "");
   return new Function(...Object.keys(values), `${source}\nreturn ${name};`)(...Object.values(values));
 }
-const modPanels = await load("panels.js", "modPanels");
-Object.assign(values, { modPanels });
+const [modPanels, panelMods] = await load("panels.js", "[modPanels, panelMods]");
+Object.assign(values, { modPanels, panelMods });
 const Tabs = await load("main.js", "Tabs");
 
 function find(el: unknown, id: string): Node | null {
@@ -79,10 +77,16 @@ function find(el: unknown, id: string): Node | null {
   return null;
 }
 
+// A render context whose spawned work the test can wait for.
+const tasks: Promise<void>[] = [];
+const cx = { notify() {}, timer: { after() {} }, spawn: (fn: (cx: unknown) => Promise<void>) => tasks.push(fn(cx)) };
+
+// The tab row after it has read the panels of the mods in the side panel.
 async function tabs() {
   const view = new Tabs();
   view.init();
-  view.modPanels = await modPanels();
+  view.render(cx);
+  await Promise.all(tasks.splice(0));
   return view;
 }
 
@@ -95,10 +99,16 @@ const sidePanel = (hidden: boolean, active: string) => ({
 beforeEach(() => {
   runs.length = 0;
   store.clear();
+  tasks.length = 0;
   Object.assign(state, { shared: {}, files: {}, layout: null });
 });
 
-test("mods with a panel are found; others and malformed ones are skipped", async () => {
+test("the side panel's mods are its panel- children", () => {
+  expect(panelMods({ children: [{ id: "files" }, { id: "panel-notes" }, { id: "changes" }, { id: "panel-later" }] })).toEqual(["notes", "later"]);
+  expect(panelMods(null)).toEqual([]);
+});
+
+test("mods with a panel are read; others and malformed ones are skipped", async () => {
   state.files = {
     "/home/mods/notes/mod.json": JSON.stringify({ panel: { title: "Notes", icon: "icon.svg" } }),
     "/home/mods/later/mod.json": JSON.stringify({ panel: { title: "Later" } }),
@@ -106,29 +116,29 @@ test("mods with a panel are found; others and malformed ones are skipped", async
     "/home/mods/bad/mod.json": JSON.stringify({ panel: { title: "  ", icon: "../x.svg" } }),
     "/home/mods/odd/mod.json": "{",
   };
-  expect(await modPanels()).toEqual([
+  expect(await modPanels(["later", "notes", "plain", "bad", "odd", "gone"])).toEqual([
     { id: "panel-later", mod: "later", title: "Later", icon: null },
     { id: "panel-notes", mod: "notes", title: "Notes", icon: "mods/notes/icon.svg" },
   ]);
 });
 
-test("a mod's panel gets a button only once Herdr adds it to the side panel", async () => {
+test("a mod's panel gets a button only while Herdr has it in the side panel", async () => {
   state.files = {
     "/home/mods/notes/mod.json": JSON.stringify({ panel: { title: "Notes", icon: "icon.svg" } }),
     "/home/mods/later/mod.json": JSON.stringify({ panel: { title: "Later" } }),
   };
-  const view = await tabs();
   state.layout = sidePanel(true, "files");
-  const row = view.render({ notify() {}, timer: { after() {} } });
+  const view = await tabs();
+  const row = view.render(cx);
   expect(find(row, "panel-panel-notes")).not.toBeNull();
   expect(find(row, "panel-panel-later")).toBeNull();
 });
 
 test("a mod's panel button shows its panel, as Files does", async () => {
   state.files = { "/home/mods/notes/mod.json": JSON.stringify({ panel: { title: "Notes" } }) };
-  const view = await tabs();
   state.layout = sidePanel(true, "files");
-  const cx = { notify() {}, timer: { after() {} } };
+  const view = await tabs();
+  runs.length = 0;
   (find(view.render(cx), "panel-panel-notes")!.calls.on_click[0] as (e: unknown, cx: unknown) => void)({}, cx);
   expect(runs).toEqual([["layout.select", { stack: "panel-body", child: "panel-notes" }], ["layout.show", { id: "panel" }]]);
 });
@@ -136,8 +146,8 @@ test("a mod's panel button shows its panel, as Files does", async () => {
 test("a mod's count shows on its button while the panel isn't showing it", async () => {
   state.files = { "/home/mods/notes/mod.json": JSON.stringify({ panel: { title: "Notes" } }) };
   state.shared = { "notes.badge": 3 };
+  state.layout = sidePanel(true, "files");
   const view = await tabs();
-  const cx = { notify() {}, timer: { after() {} } };
   const text = () => JSON.stringify(find(view.render(cx), "panel-panel-notes"), (k, v) => (k === "calls" ? undefined : v));
   state.layout = sidePanel(true, "panel-notes");
   expect(text()).toContain('"3"');
@@ -148,4 +158,12 @@ test("a mod's count shows on its button while the panel isn't showing it", async
   state.shared = { "notes.badge": 0 };
   state.layout = sidePanel(true, "files");
   expect(text()).not.toContain('"0"');
+});
+
+test("nothing is read while no mod is in the side panel", async () => {
+  state.layout = { id: "root", children: [{ id: "panel", hidden: true, children: [{ id: "panel-body", active: "files", children: [{ id: "files" }, { id: "changes" }] }] }] };
+  const view = await tabs();
+  view.render(cx);
+  expect(tasks).toEqual([]);
+  expect(view.modPanels).toEqual([]);
 });
