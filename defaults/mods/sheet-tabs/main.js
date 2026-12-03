@@ -1,6 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { modPanels, panelMods } from "./panels.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -51,9 +52,28 @@ function savedPanels() {
 
 export default class Tabs extends View {
   init() {
+    this.modPanels = [];
+    this.panelMods = "";
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+  }
+
+  // Reads the titles and icons of the mods Herdr has added to the side panel, only when
+  // that set changes: no watcher, nothing read while no mod asks for a panel.
+  loadPanels(body, cx) {
+    const mods = panelMods(body);
+    const key = mods.join("\n");
+    if (key === this.panelMods) return;
+    this.panelMods = key;
+    if (!mods.length) { this.modPanels = []; return; }
+    if (checking()) return;
+    cx.spawn(async cx => {
+      const found = await modPanels(mods);
+      if (this.panelMods !== key) return;
+      this.modPanels = found;
+      cx.notify();
+    });
   }
 
   savePanel(space, value) {
@@ -172,7 +192,11 @@ export default class Tabs extends View {
       this.selectedIndex = active;
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    const body = findNode(root, "panel-body");
+    this.loadPanels(body, cx);
+    // Mods' panels count while Herdr has them in the side panel.
+    const mine = this.modPanels.filter(p => body?.children?.some(c => c.id === p.id));
+    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), ...mine.map(p => p.id)];
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
@@ -183,8 +207,9 @@ export default class Tabs extends View {
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
     const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
     // Keep room for the active tab before giving any of it to the panels.
-    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
-    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
+    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0)
+      + mine.reduce((sum, p) => sum + (p.icon ? 46 : 18) + p.title.length * 7, 0);
+    const iconWidths = (enabled.filter(panel => panel === "files" || panel === "changes").length + mine.length) * 32;
     const panelLabels = tabRoom >= 110 + panelWidths;
     const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
@@ -237,15 +262,21 @@ export default class Tabs extends View {
         .when(c.active && !compact, el => el.child(foot("left").left(0)))
         .when(c.active && !compact, el => el.child(foot("right").right(0)));
     };
-    const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
+    const panel = findNode(root, "panel");
     this.syncPanel(space, panel, body, enabled, cx);
-    const panelButton = (id, label, icon) => {
+    // badge: a count the panel's mod publishes (shared "<mod>.badge"), shown while the
+    // panel isn't showing it, so what waits there shows from the tab row.
+    const panelButton = (id, label, icon, badge = 0) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
         .accessibility_label(label).when(!panelLabels, el => el.tooltip(label))
         .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-        .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(14)).when(panelLabels, el => el.child(label));
+        .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx))
+        // A mod's panel without an icon shows its title even where the others show icons only.
+        .when(Boolean(icon), el => el.child(svg(icon).size(14))).when(panelLabels || !icon, el => el.child(label))
+        .when(!on && Number.isInteger(badge) && badge > 0, el => el.child(div().px(5).rounded(7).bg(t.blocked)
+          .text_size(10.5).text_color(t.solid_foreground).child(String(badge))));
     };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
@@ -274,6 +305,7 @@ export default class Tabs extends View {
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
+        .when(panelIcons, el => el.children(mine.map(p => panelButton(p.id, p.title, p.icon, shared(`${p.mod}.badge`)))))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))

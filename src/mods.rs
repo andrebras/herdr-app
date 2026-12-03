@@ -1733,7 +1733,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         .with_application(inst.key())
         // The shipped palette and tab bar read manifests even when the app home is outside the
         // login home.
-        .with_capabilities(capabilities_at(home(), app_dir(), matches!(inst.name.as_str(), "frame-palette" | "tabs")))
+        .with_capabilities(capabilities_at(home(), app_dir(), matches!(inst.name.as_str(), "frame-palette" | "sheet-tabs")))
         .with_shared_storage_path(path)
         .with_host_module(module(inst.clone(), copy))
         .expect("herdr module is valid");
