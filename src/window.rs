@@ -3871,7 +3871,8 @@ impl AppWindow {
             "layout.toggle" if a.get("stack").is_some() || a.get("child").is_some() => {
                 let id = Self::arg(a, "id").unwrap_or_default();
                 let (s, ch) = (Self::arg(a, "stack").unwrap_or_default(), Self::arg(a, "child").unwrap_or_default());
-                if !self.chrome.toggle_on(id, s, ch) {
+                // Through chrome_mut: the window draws the option projection, rebuilt only when marked.
+                if !self.chrome_mut().toggle_on(id, s, ch) {
                     return self.fail(format!("no node {id:?} with a stack {s:?} and a child {ch:?} in the shown layout"));
                 }
             }
@@ -7203,6 +7204,48 @@ export default class Probe extends View {
     #[test]
     fn option_layout_is_current_when_mods_start_and_floats_land() {
         in_own_process("option_layout_window");
+    }
+
+    #[test]
+    fn stack_toggle_redraws_a_layout_with_options() {
+        in_own_process("stack_toggle_window");
+    }
+
+    // A layout with options draws its projection: toggling a stack's child must reach it.
+    #[gpui::test]
+    fn stack_toggle_window(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("stack_toggle_window") { return; }
+        let script = r#"
+import { View, div } from "gpui-kit";
+export default class Probe extends View { render() { return div().w(45).h(35); } }
+"#;
+        let source = json!({
+            "id":"root", "type":"row",
+            "options":{"wide":{"kind":"switch","label":"Wide","default":false,
+                "set":{"on":{"start":{"size":{"px":200}}}}}},
+            "children":[
+                {"id":"start","type":"block","content":{"mod":"toggle-probe"}},
+                {"id":"panel","type":"column","hidden":true,"children":[
+                    {"id":"panel-body","type":"stack","active":"a","children":[
+                        {"id":"a","type":"block","content":{"mod":"toggle-probe"}},
+                        {"id":"b","type":"block","content":{"mod":"toggle-probe"}}
+                    ]}
+                ]}
+            ]
+        });
+        let (view, cx) = open_window(cx, "toggle-probe", script, source);
+        cx.run_until_parked();
+        let toggle = json!({"id":"panel","stack":"panel-body","child":"b"});
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.option_projection.is_some());
+            this.run("layout.toggle", toggle.clone(), window, cx);
+            let shown = this.shown_chrome();
+            assert!(!shown.find("panel").unwrap().hidden);
+            assert_eq!(shown.find("panel-body").unwrap().active_child().unwrap().id, "b");
+            this.run("layout.toggle", toggle.clone(), window, cx);
+            assert!(this.shown_chrome().find("panel").unwrap().hidden);
+        });
     }
 
     #[gpui::test]
