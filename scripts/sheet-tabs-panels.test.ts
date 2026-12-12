@@ -35,10 +35,13 @@ const herdr = {
     return state.files[path];
   },
 };
+const path = { move_to: () => path, line_to: () => path, close: () => path, build() {} };
 const values = {
   ...herdr,
-  View: class {}, div: element, svg: element, image: element, h_flex: element,
-  Button: { new: element }, Scrollbar: { horizontal: element }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+  View: class {}, div: element, svg: element, image: element, h_flex: element, v_flex: element,
+  Button: { new: element }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+  PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
+  props: () => ({}), closeOverlay() {},
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a", active: true }] }],
   panes: () => [], checking: () => false, run: (command: string, args?: unknown) => runs.push([command, args]),
   openOverlay() {}, theme: () => ({}), window: () => null, settings: () => ({ zoom: 1 }),
@@ -84,7 +87,7 @@ const cx = { notify() {}, timer: { after() {} }, spawn: (fn: (cx: unknown) => Pr
 // The tab row after it has read the panels of the mods in the side panel.
 async function tabs() {
   const view = new Tabs();
-  view.init();
+  view.init(undefined, cx);
   view.render(cx);
   await Promise.all(tasks.splice(0));
   return view;
