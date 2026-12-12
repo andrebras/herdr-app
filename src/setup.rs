@@ -162,16 +162,11 @@ impl Setup {
     }
 
     fn use_windows(&mut self, cx: &mut Context<Self>) {
-        let result = settings::load_person().and_then(|mut person| {
-            person.wsl = None;
-            settings::write_person(&person).map_err(|e| e.to_string())
-        });
-        if let Err(e) = result {
+        if let Err(e) = settings::clear_wsl() {
             self.state = State::Failed(format!("Cannot save settings: {e}"));
             cx.notify();
             return;
         }
-        crate::wsl::keep_awake(false);
         if !crate::update::relaunch() {
             self.state = State::Failed("Cannot restart Herdr. Close and reopen it to continue without WSL.".into());
             cx.notify();
@@ -225,7 +220,7 @@ fn connect(bin: Option<PathBuf>) -> Result<Arc<Core>, Need> {
     if let Some(bin) = bin {
         crate::core_bin::use_core(bin);
     } else if crate::wsl::active().is_some() {
-        let configured = settings::load_person().ok().and_then(|p| p.core);
+        let configured = settings::load_connection_choices().ok().and_then(|p| p.core);
         let bin = crate::core_bin::find(configured.as_deref())
             .map_err(Need::Connect)?.ok_or(Need::Install)?;
         crate::core_bin::use_core(bin);
